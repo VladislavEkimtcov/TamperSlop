@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Limits
 // @namespace    http://tampermonkey.net/
-// @version      0.3.0
+// @version      0.3.1
 // @description  Adds live countdowns and token estimates to Gemini usage limits.
 // @author       Null
 // @match        https://gemini.google.com/usage*
@@ -18,8 +18,9 @@
 	const WEEKLY_PERIOD_MS = 7 * 24 * 60 * 60 * 1000;
 	const DAILY_LIMIT_TOKENS = 10000;
 	const TEXT_SELECTOR = 'p, span, div';
-	const CURRENT_CARD_SELECTOR = '[data-test-id="gxu-currently"]';
-	const WEEKLY_CARD_SELECTOR = '[data-test-id="gxu-weekly"]';
+	const UPDATED_LABEL_SELECTOR = '[data-testid="usage-updated"]';
+	const CURRENT_CARD_SELECTOR = '[data-testid="current-usage"], [data-test-id="gxu-currently"]';
+	const WEEKLY_CARD_SELECTOR = '[data-testid="weekly-usage"], [data-test-id="gxu-weekly"]';
 	const BURN_METRICS_ROW_ID = 'limitsBurnMetricsRow';
 	const BURN_METRICS_ID = 'limitsBurnMetrics';
 	const WEEKLY_USAGE_STACK_ID = 'limitsWeeklyUsageStack';
@@ -137,7 +138,7 @@
 	}
 
 	function parseWeeklyResetLabel(text) {
-		const match = normalizeWhitespace(text).match(/^(Resets [A-Za-z]{3,9} \d{1,2} at \d{1,2}:\d{2} [AP]M)(?:\s+\(\d+d \d{2}:\d{2}:\d{2}\))?$/i);
+		const match = normalizeWhitespace(text).match(/^(Resets (?:[A-Za-z]{3,9},?\s+)?[A-Za-z]{3,9} \d{1,2}(?:,\s*\d{4})?(?:\s+at|,)\s+\d{1,2}:\d{2} [AP]M)(?:\s+\(\d+d \d{2}:\d{2}:\d{2}\))?$/i);
 		return match ? match[1] : '';
 	}
 
@@ -265,13 +266,13 @@
 		}
 
 		const normalized = parseWeeklyResetLabel(label);
-		const match = normalized.match(/^Resets ([A-Za-z]{3,9}) (\d{1,2}) at (\d{1,2}:\d{2} [AP]M)$/i);
+		const match = normalized.match(/^Resets (?:[A-Za-z]{3,9},?\s+)?([A-Za-z]{3,9}) (\d{1,2})(?:,\s*(\d{4}))?(?:\s+at|,)\s+(\d{1,2}:\d{2} [AP]M)$/i);
 		if (!match) {
 			return null;
 		}
 
-		const year = new Date().getFullYear();
-		const parsed = new Date(`${match[1]} ${match[2]}, ${year} ${match[3]}`);
+		const year = match[3] ? Number(match[3]) : new Date().getFullYear();
+		const parsed = new Date(`${match[1]} ${match[2]}, ${year} ${match[4]}`);
 		if (Number.isNaN(parsed.getTime())) {
 			return null;
 		}
@@ -522,7 +523,8 @@
 	}
 
 	function updateUpdatedLabel() {
-		const node = findTextElement(document, (text) => /^Updated\s+.+/i.test(text));
+		const node = document.querySelector(UPDATED_LABEL_SELECTOR)
+      || findTextElement(document, (text) => /^Updated\s+.+/i.test(text));
 		if (!node) {
 			return;
 		}

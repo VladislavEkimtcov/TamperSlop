@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lumen USD
 // @namespace    https://lumen.ncsa.illinois.edu/
-// @version      1.1.0
+// @version      1.2.0
 // @description  Adds US-dollar equivalents (OpenRouter list prices, refreshed daily) next to Lumen coin figures.
 // @match        https://lumen.ncsa.illinois.edu/models*
 // @match        https://lumen.ncsa.illinois.edu/profile*
@@ -22,7 +22,9 @@
   const DAY_MS = 864e5;
   const RETRY_MS = 10 * 60e3; // minimum gap between refetches (failed fetch, or a name still missing)
   // Lumen name -> OpenRouter id, for models whose names differ. Empty by default.
-  const ALIASES = {};
+  const ALIASES = {
+    'beam-1.0': 'reflection/beam-1.0-501b-a23b',
+  };
 
   const usd2 = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const usd3 = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 3 });
@@ -46,14 +48,27 @@
   // longer lists are dropped; new names arrive without an id, which triggers a price refresh.
   function readCoinRates(doc) {
     const seen = new Set();
-    for (const tr of doc.querySelectorAll('table tbody tr')) {
-      if (tr.cells.length < 4) continue;
-      const name = tr.cells[0].textContent.trim();
-      const ci = num(tr.cells[2].textContent), co = num(tr.cells[3].textContent);
+    // New list-based /models UI
+    for (const row of doc.querySelectorAll('#model-list .model-row, .model-row')) {
+      const name = row.dataset.model || (row.querySelector('.model-name') && row.querySelector('.model-name').textContent.trim());
+      const ci = num(row.dataset.sortInput);
+      const co = num(row.dataset.sortOutput);
       if (!name || Number.isNaN(ci) || Number.isNaN(co)) continue;
       seen.add(name);
       const m = catalog.models[name] || (catalog.models[name] = {});
       if (m.ci !== ci || m.co !== co) { m.ci = ci; m.co = co; catalogDirty = true; }
+    }
+    // Fallback for legacy table-based /models UI
+    if (!seen.size) {
+      for (const tr of doc.querySelectorAll('table tbody tr')) {
+        if (tr.cells.length < 4) continue;
+        const name = tr.cells[0].textContent.trim();
+        const ci = num(tr.cells[2].textContent), co = num(tr.cells[3].textContent);
+        if (!name || Number.isNaN(ci) || Number.isNaN(co)) continue;
+        seen.add(name);
+        const m = catalog.models[name] || (catalog.models[name] = {});
+        if (m.ci !== ci || m.co !== co) { m.ci = ci; m.co = co; catalogDirty = true; }
+      }
     }
     if (!seen.size) return;
     for (const name of Object.keys(catalog.models)) {
@@ -236,11 +251,52 @@
   }
 
   async function modelsPage() {
-    const table = document.querySelector('table');
-    if (!table || !table.tHead || table.tHead.rows.length < 2 || !table.tBodies[0]) return;
     readCoinRates(document);
     if (needsPrices()) await refreshPrices();
     saveCatalog();
+
+    const list = document.getElementById('model-list');
+    if (list) {
+      const colHeader = document.querySelector('.model-list-columns .text-sm-end');
+      if (colHeader && !colHeader.querySelector('.lumen-usd')) {
+        colHeader.appendChild(usdNode('div', '≈ USD / 1M tokens', 'OpenRouter list price, refreshed daily'));
+      }
+
+      const annotateRow = row => {
+        const name = row.dataset.model || (row.querySelector('.model-name') && row.querySelector('.model-name').textContent.trim());
+        const m = priced(name);
+        const priceEl = row.querySelector('.model-price');
+        if (priceEl && !row.querySelector('.model-row-side .lumen-usd')) {
+          const line = usdNode('div', m ? `≈ ${usd3.format(m.pi)} / ${usd3.format(m.po)}` : '—');
+          if (m) {
+            line.title = m.id
+              + (m.ci > 0 ? ' · In: ' + usd3.format(m.pi / m.ci) + '/coin' : '')
+              + (m.co > 0 ? ' · Out: ' + usd3.format(m.po / m.co) + '/coin' : '');
+          }
+          priceEl.after(line);
+        }
+        const dds = row.querySelectorAll('.model-pricing dd');
+        if (m && dds.length >= 2 && !dds[0].querySelector('.lumen-usd')) {
+          dds[0].appendChild(usdNode('span', ` (≈ ${usd3.format(m.pi)})`));
+          dds[1].appendChild(usdNode('span', ` (≈ ${usd3.format(m.po)})`));
+        }
+      };
+
+      const scanRows = () => {
+        for (const row of list.querySelectorAll('.model-row')) {
+          if (row.dataset.lumenUsd) continue;
+          row.dataset.lumenUsd = '1';
+          annotateRow(row);
+        }
+      };
+
+      scanRows();
+      new MutationObserver(scanRows).observe(list, { childList: true });
+      return;
+    }
+
+    const table = document.querySelector('table');
+    if (!table || !table.tHead || table.tHead.rows.length < 2 || !table.tBodies[0]) return;
 
     const [h1, h2] = table.tHead.rows;
     const group = document.createElement('th');
